@@ -574,12 +574,18 @@ function at_gathering_home_intro_shortcode( $atts ) {
 		'at_home_intro'
 	);
 	$user = wp_get_current_user();
+	if ( ! $user->exists() && ! at_gathering_signups_open() ) {
+		return '<p class="is-style-lead">Signups are closed. Already have an account? Sign in to submit or update your RSVP.</p>';
+	}
 	$copy = $user->exists() ? $atts['member'] : $atts['guest'];
 	return '<p class="is-style-lead">' . esc_html( $copy ) . '</p>';
 }
 add_shortcode( 'at_home_intro', 'at_gathering_home_intro_shortcode' );
 
 function at_gathering_home_rsvp_action_shortcode() {
+	if ( ! is_user_logged_in() && ! at_gathering_signups_open() ) {
+		return '<div class="wp-block-button at-button"><a class="wp-block-button__link wp-element-button" href="' . esc_url( wp_login_url( home_url( '/rsvp/' ) ) ) . '">Sign in to RSVP</a></div>';
+	}
 	$user = wp_get_current_user();
 	$label = $user->exists() && at_gathering_get_rsvp( $user->ID ) ? 'Update RSVP' : 'RSVP';
 	return '<div class="wp-block-button at-button"><a class="wp-block-button__link wp-element-button" href="' . esc_url( home_url( '/rsvp/' ) ) . '">' . esc_html( $label ) . '</a></div>';
@@ -587,8 +593,7 @@ function at_gathering_home_rsvp_action_shortcode() {
 add_shortcode( 'at_home_rsvp_action', 'at_gathering_home_rsvp_action_shortcode' );
 
 function at_gathering_home_signup_action_shortcode() {
-	$user = wp_get_current_user();
-	if ( $user->exists() ) {
+	if ( is_user_logged_in() || ! at_gathering_signups_open() ) {
 		return '';
 	}
 

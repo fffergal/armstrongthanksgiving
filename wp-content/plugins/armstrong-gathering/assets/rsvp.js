@@ -80,7 +80,11 @@
     var touchStart = null;
     choices.forEach(function (choice) { choice.parentElement.hidden = true; });
     roster.classList.add('at-party-enhanced');
-    roster.append(selected, search, list, invitePrompt, inviteFields, message);
+    roster.append(selected, search, list);
+    if (app.dataset.partyInviteNonce) {
+      roster.append(invitePrompt, inviteFields);
+    }
+    roster.append(message);
 
     function closeOptions() {
       list.hidden = true;
@@ -154,7 +158,11 @@
       invitePrompt.hidden = false;
       search.setAttribute('aria-expanded', 'true');
       var availableCount = matches.filter(function (choice) { return !choice.disabled; }).length;
-      message.textContent = matches.length ? (availableCount ? '' : 'These guests already have an RSVP and can’t be added.') : 'No matching adults to add.';
+      if (!matches.length) {
+        message.textContent = app.dataset.partyInviteNonce ? 'No matching adults to add.' : 'No matching adults. New invitations are paused.';
+      } else {
+        message.textContent = availableCount ? '' : 'These guests already have an RSVP and can’t be added.';
+      }
     }
     function addChoice(choice) {
       if (!choice || choice.disabled || choice.checked) return;

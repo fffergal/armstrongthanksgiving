@@ -1,4 +1,50 @@
 <?php
+function at_gathering_signups_open() {
+	return 'closed' !== get_option( 'at_gathering_signups', 'open' );
+}
+
+function at_gathering_save_signups() {
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_die( 'Only administrators can change signups.', '', array( 'response' => 403 ) );
+	}
+	check_admin_referer( 'at_save_signups' );
+	$status = wp_unslash( $_POST['at_signups'] ?? '' );
+	if ( ! in_array( $status, array( 'open', 'closed' ), true ) ) {
+		wp_die( 'Choose whether signups are open or closed.', '', array( 'response' => 400 ) );
+	}
+	if ( ! update_option( 'at_gathering_signups', $status ) && get_option( 'at_gathering_signups' ) !== $status ) {
+		wp_die( 'The signup setting could not be saved. Please try again.', '', array( 'back_link' => true ) );
+	}
+	if ( function_exists( 'wp_cache_clear_cache' ) ) {
+		wp_cache_clear_cache();
+	}
+	wp_safe_redirect( admin_url( 'admin.php?page=at-gathering&at_signups=saved' ) );
+	exit;
+}
+
+function at_gathering_closed_signup_notice() {
+	$rsvp_url = home_url( '/rsvp/' );
+	if ( ! is_user_logged_in() ) {
+		$next = '<p>Already have an account? Sign in to submit or update your RSVP.</p>
+			<p class="at-form-actions"><a class="at-button" href="' . esc_url( wp_login_url( $rsvp_url ) ) . '">Sign in to RSVP</a></p>';
+	} else {
+		$guest = at_gathering_roster_guest_by_user( get_current_user_id() );
+		$next = $guest && 'claimed' === $guest->claim_state
+			? '<p class="at-form-actions"><a class="at-button" href="' . esc_url( $rsvp_url ) . '">Go to my RSVP</a></p>'
+			: '<p>Please contact the hosts if you need help with your invitation.</p>';
+	}
+	return '<div class="at-rsvp-form">
+		<div class="at-rsvp-intro"><h2>Signups are closed</h2><p>New accounts and invitation requests are paused.</p></div>'
+		. $next . '</div>';
+}
+
+function at_gathering_require_open_signups() {
+	if ( ! at_gathering_signups_open() ) {
+		wp_safe_redirect( home_url( '/signup/' ) );
+		exit;
+	}
+}
+
 /** Return a valid RSVP draft token without exposing expired or malformed drafts. */
 function at_gathering_rsvp_draft_token( $token ) {
 	$token = sanitize_key( (string) $token );
@@ -84,6 +130,9 @@ function at_gathering_decode_invitation_review_token( $token ) {
  * Public callers must always return the same generic response.
  */
 function at_gathering_send_claim_link( $email, $draft_token = '', $continue_to_rsvp = false, $allow_blank_name = false ) {
+	if ( ! at_gathering_signups_open() ) {
+		return false;
+	}
 	global $wpdb;
 	$email = at_gathering_normalize_email( $email );
 	if ( ! is_email( $email ) ) {
@@ -131,6 +180,9 @@ function at_gathering_send_claim_link( $email, $draft_token = '', $continue_to_r
  * Returns a WP_User or WP_Error; it does not sign the account in.
  */
 function at_gathering_claim_guest( $token, $display_name, $password = '', $password_confirm = '' ) {
+	if ( ! at_gathering_signups_open() ) {
+		return new WP_Error( 'at_signups_closed', 'Signups are closed.' );
+	}
 	global $wpdb;
 	$token = trim( (string) $token );
 	$display_name = sanitize_text_field( (string) $display_name );
@@ -267,6 +319,9 @@ function at_gathering_invitation_request_is_spam( $email, $honeypot = '' ) {
 }
 
 function at_gathering_signup_shortcode() {
+	if ( ! at_gathering_signups_open() ) {
+		return at_gathering_closed_signup_notice();
+	}
 	$token = sanitize_text_field( wp_unslash( $_GET['at_setup'] ?? '' ) );
 	$draft_token = at_gathering_rsvp_draft_token( wp_unslash( $_GET['at_rsvp_draft'] ?? '' ) );
 	$draft_return = at_gathering_rsvp_draft_return_url( $draft_token );
@@ -392,6 +447,9 @@ function at_gathering_notify_admins_of_invitation_request( $email, $draft_token 
 
 /** Process an invitation request without disclosing whether the address is listed. */
 function at_gathering_process_invitation_request( $email, $draft_token = '', $continue_to_rsvp = false, $display_name = '' ) {
+	if ( ! at_gathering_signups_open() ) {
+		return false;
+	}
 	$email = at_gathering_normalize_email( $email );
 	if ( ! is_email( $email ) || at_gathering_invitation_rate_limited( $email ) ) {
 		return false;
@@ -475,6 +533,9 @@ function at_gathering_review_invitation_request() {
 	if ( ! $review_payload || ! in_array( $decision, array( 'approve', 'decline' ), true ) ) {
 		wp_die( 'This invitation request link is invalid or has expired.', 'Invitation request', array( 'response' => 404 ) );
 	}
+	if ( 'approve' === $decision && ! at_gathering_signups_open() ) {
+		wp_die( 'Reopen signups in Gathering RSVPs before approving this request.', 'Signups are closed', array( 'response' => 409 ) );
+	}
 	$token_hash = hash( 'sha256', $token );
 	$table = at_gathering_roster_table();
 	if ( 'GET' === $method ) {
@@ -527,6 +588,7 @@ function at_gathering_review_invitation_request() {
 }
 
 function at_gathering_request_invitation() {
+	at_gathering_require_open_signups();
 	if ( ! isset( $_POST['at_request_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['at_request_nonce'] ) ), 'at_request_invitation' ) ) {
 		wp_die( 'Sorry, we could not process that request.' );
 	}
@@ -541,6 +603,7 @@ function at_gathering_request_invitation() {
 
 /** Send an invitation setup link from the signed-out RSVP entry point. */
 function at_gathering_request_rsvp_link() {
+	at_gathering_require_open_signups();
 	if ( ! isset( $_POST['at_rsvp_request_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['at_rsvp_request_nonce'] ) ), 'at_rsvp_request_link' ) ) {
 		wp_die( 'Sorry, we could not process that request.' );
 	}
@@ -553,6 +616,7 @@ function at_gathering_request_rsvp_link() {
 }
 
 function at_gathering_claim_invitation_post() {
+	at_gathering_require_open_signups();
 	$token = sanitize_text_field( wp_unslash( $_POST['at_setup_token'] ?? '' ) );
 	$nonce = sanitize_text_field( wp_unslash( $_POST['at_claim_nonce'] ?? '' ) );
 	$draft_token = at_gathering_rsvp_draft_token( wp_unslash( $_POST['at_rsvp_draft'] ?? '' ) );
@@ -608,6 +672,9 @@ function at_gathering_save_invitation() {
 		wp_die( 'Sorry, the invitation could not be saved.' );
 	}
 	$mode = sanitize_key( wp_unslash( $_POST['at_invitation_mode'] ?? 'save' ) );
+	if ( ! at_gathering_signups_open() && in_array( $mode, array( 'approve_request', 'send', 'send_all' ), true ) ) {
+		wp_die( 'Reopen signups in Gathering RSVPs before sending invitations.', 'Signups are closed', array( 'response' => 409, 'back_link' => true ) );
+	}
 	if ( in_array( $mode, array( 'approve_request', 'decline_request' ), true ) ) {
 		global $wpdb;
 		$guest_id = absint( $_POST['at_invitation_id'] ?? 0 );
@@ -766,6 +833,7 @@ function at_gathering_invitation_admin_section() {
 		return;
 	}
 	global $wpdb;
+	$signups_closed = ! at_gathering_signups_open();
 	$requests = $wpdb->get_results( 'SELECT id, email_normalized, created_at, token_expires FROM ' . at_gathering_roster_table() . " WHERE claim_state = 'requested' ORDER BY created_at ASC, id ASC" );
 	$guests = $wpdb->get_results(
 		"SELECT guest.id, CASE WHEN guest.user_id IS NOT NULL THEN account.display_name ELSE guest.display_name END AS display_name, guest.email_normalized, guest.user_id, guest.claim_state, guest.invited_at, guest.token_expires, guest.hidden_from_picker FROM " . at_gathering_roster_table() . ' AS guest LEFT JOIN ' . $wpdb->users . " AS account ON account.ID = guest.user_id WHERE guest.claim_state <> 'requested' ORDER BY CASE WHEN guest.user_id IS NOT NULL THEN account.display_name ELSE guest.display_name END ASC, guest.id ASC"
@@ -777,11 +845,14 @@ function at_gathering_invitation_admin_section() {
 	}
 	?>
 	<hr><h2>Guest invitations</h2>
+	<?php if ( $signups_closed ) : ?>
+		<p><a href="#at-signups">Reopen signups</a> to approve requests or send invitations and reminders.</p>
+	<?php endif; ?>
 	<?php if ( isset( $_GET['at_invitation'] ) ) : $notice = sanitize_key( wp_unslash( $_GET['at_invitation'] ) ); ?><div class="notice notice-info"><p><?php echo esc_html( array( 'sent' => 'Invitation link sent.', 'failed' => 'Invitation saved, but its email could not be sent.', 'saved' => 'Guest added to the invite list. No email was sent.', 'deleted' => 'Pending invitation deleted.', 'delete_failed' => 'The pending invitation could not be deleted. Please try again.', 'claimed' => 'That invitation has already been claimed or is no longer available.', 'hidden' => 'Guest hidden from the RSVP adult picker. Their account and RSVP are unchanged.', 'shown' => 'Guest shown in the RSVP adult picker again.', 'visibility_failed' => 'Guest visibility could not be updated.', 'invalid' => 'Enter a valid email address. New invitations need a name before sending.', 'request_approved' => 'Request approved and invitation email sent.', 'request_approved_email_failed' => 'Request approved, but the invitation email could not be sent. You can resend it below.', 'request_declined' => 'Invitation request declined.', 'request_unavailable' => 'That request has already been handled or is no longer available.', 'bulk_added' => sprintf( '%d guests added. %d lines skipped. No emails were sent.', absint( $_GET['at_added_count'] ?? 0 ), absint( $_GET['at_skipped_count'] ?? 0 ) ), 'all_sent' => sprintf( 'Invitation emails sent to %1$d of %2$d guests who have not signed up.', absint( $_GET['at_sent_count'] ?? 0 ), absint( $_GET['at_total_count'] ?? 0 ) ) )[ $notice ] ?? 'Invitation updated.' ); ?></p></div><?php endif; ?>
 	<h3>Pending signup requests</h3>
 	<p class="description">Review requests here at any time. The email links expire after 24 hours; this admin review remains available until you approve or decline the request.</p>
 	<table class="widefat striped at-invitation-requests"><thead><tr><th>Email</th><th>Requested</th><th>Email link</th><th>Actions</th></tr></thead><tbody>
-	<?php if ( ! $requests ) : ?><tr><td colspan="4">No pending signup requests.</td></tr><?php else : foreach ( $requests as $request ) : ?><tr><td data-label="Email"><?php echo esc_html( $request->email_normalized ); ?></td><td data-label="Requested"><?php echo esc_html( get_date_from_gmt( $request->created_at, 'Y-m-d H:i' ) ); ?></td><td data-label="Email link"><?php echo $request->token_expires && strtotime( $request->token_expires . ' UTC' ) > time() ? 'Valid for 24 hours' : 'Expired'; ?></td><td data-label="Actions"><div class="at-invitation-actions"><form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="approve_request"><input type="hidden" name="at_invitation_id" value="<?php echo esc_attr( $request->id ); ?>"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><button class="button button-primary" type="submit">Approve and send setup email</button></form><form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="decline_request"><input type="hidden" name="at_invitation_id" value="<?php echo esc_attr( $request->id ); ?>"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><button class="button" type="submit">Decline</button></form></div></td></tr><?php endforeach; endif; ?>
+	<?php if ( ! $requests ) : ?><tr><td colspan="4">No pending signup requests.</td></tr><?php else : foreach ( $requests as $request ) : ?><tr><td data-label="Email"><?php echo esc_html( $request->email_normalized ); ?></td><td data-label="Requested"><?php echo esc_html( get_date_from_gmt( $request->created_at, 'Y-m-d H:i' ) ); ?></td><td data-label="Email link"><?php echo $request->token_expires && strtotime( $request->token_expires . ' UTC' ) > time() ? 'Valid for 24 hours' : 'Expired'; ?></td><td data-label="Actions"><div class="at-invitation-actions"><form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="approve_request"><input type="hidden" name="at_invitation_id" value="<?php echo esc_attr( $request->id ); ?>"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><button <?php disabled( $signups_closed ); ?> class="button button-primary" type="submit">Approve and send setup email</button></form><form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="decline_request"><input type="hidden" name="at_invitation_id" value="<?php echo esc_attr( $request->id ); ?>"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><button class="button" type="submit">Decline</button></form></div></td></tr><?php endforeach; endif; ?>
 	</tbody></table>
 	<h3>Add guests to invite list</h3>
 	<form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="save"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?>
@@ -792,9 +863,9 @@ function at_gathering_invitation_admin_section() {
 	</form>
 	<p class="description">Hide test or other accounts from the RSVP adult picker without deleting their account, RSVP, or invite history.</p>
 	<table class="widefat striped at-invitation-admin-list"><thead><tr><th>Name</th><th>Email</th><th>Status</th><th>RSVP picker</th><th>Invites sent</th><th>Action</th></tr></thead><tbody>
-	<?php if ( ! $guests ) : ?><tr><td colspan="6">No invited guests yet.</td></tr><?php else : foreach ( $guests as $guest ) : ?><tr><td data-label="Name"><?php echo esc_html( $guest->display_name ?: 'Name needed' ); ?></td><td data-label="Email"><?php echo esc_html( $guest->email_normalized ); ?></td><td data-label="Status"><?php echo esc_html( $guest->claim_state ); ?></td><td data-label="RSVP picker"><?php echo ! empty( $guest->hidden_from_picker ) ? 'Hidden' : 'Shown'; ?></td><td data-label="Invites sent"><?php $history = $send_history_by_guest[ (int) $guest->id ] ?? array(); if ( ! $history && $guest->invited_at ) { $history[] = $guest->invited_at; } $history = array_map( static function ( $sent_at ) { return get_date_from_gmt( $sent_at, 'Y-m-d H:i' ); }, $history ); echo $history ? nl2br( esc_html( implode( "\n", $history ) ) ) : 'Not sent'; ?></td><td data-label="Actions"><div class="at-invitation-actions"><form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="visibility"><input type="hidden" name="at_invitation_visibility" value="<?php echo ! empty( $guest->hidden_from_picker ) ? 'show' : 'hide'; ?>"><input type="hidden" name="at_invitation_id" value="<?php echo esc_attr( $guest->id ); ?>"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><button class="button" type="submit"><?php echo ! empty( $guest->hidden_from_picker ) ? 'Show in picker' : 'Hide from picker'; ?></button></form><?php if ( 'invited' === $guest->claim_state && empty( $guest->user_id ) ) : ?><form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="save"><input type="hidden" name="at_invitation_email" value="<?php echo esc_attr( $guest->email_normalized ); ?>"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><label>Name <input type="text" name="at_invitation_name" value="<?php echo esc_attr( $guest->display_name ); ?>"></label> <button class="button" type="submit">Save name</button></form><form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="send"><input type="hidden" name="at_invitation_name" value="<?php echo esc_attr( $guest->display_name ); ?>"><input type="hidden" name="at_invitation_email" value="<?php echo esc_attr( $guest->email_normalized ); ?>"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><button class="button" type="submit"><?php echo $guest->invited_at ? 'Send reminder' : 'Send invitation'; ?></button></form><form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="delete"><input type="hidden" name="at_invitation_id" value="<?php echo esc_attr( $guest->id ); ?>"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><button class="button" type="submit">Delete invite</button></form><?php endif; ?></div></td></tr><?php endforeach; endif; ?>
+	<?php if ( ! $guests ) : ?><tr><td colspan="6">No invited guests yet.</td></tr><?php else : foreach ( $guests as $guest ) : ?><tr><td data-label="Name"><?php echo esc_html( $guest->display_name ?: 'Name needed' ); ?></td><td data-label="Email"><?php echo esc_html( $guest->email_normalized ); ?></td><td data-label="Status"><?php echo esc_html( $guest->claim_state ); ?></td><td data-label="RSVP picker"><?php echo ! empty( $guest->hidden_from_picker ) ? 'Hidden' : 'Shown'; ?></td><td data-label="Invites sent"><?php $history = $send_history_by_guest[ (int) $guest->id ] ?? array(); if ( ! $history && $guest->invited_at ) { $history[] = $guest->invited_at; } $history = array_map( static function ( $sent_at ) { return get_date_from_gmt( $sent_at, 'Y-m-d H:i' ); }, $history ); echo $history ? nl2br( esc_html( implode( "\n", $history ) ) ) : 'Not sent'; ?></td><td data-label="Actions"><div class="at-invitation-actions"><form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="visibility"><input type="hidden" name="at_invitation_visibility" value="<?php echo ! empty( $guest->hidden_from_picker ) ? 'show' : 'hide'; ?>"><input type="hidden" name="at_invitation_id" value="<?php echo esc_attr( $guest->id ); ?>"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><button class="button" type="submit"><?php echo ! empty( $guest->hidden_from_picker ) ? 'Show in picker' : 'Hide from picker'; ?></button></form><?php if ( 'invited' === $guest->claim_state && empty( $guest->user_id ) ) : ?><form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="save"><input type="hidden" name="at_invitation_email" value="<?php echo esc_attr( $guest->email_normalized ); ?>"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><label>Name <input type="text" name="at_invitation_name" value="<?php echo esc_attr( $guest->display_name ); ?>"></label> <button class="button" type="submit">Save name</button></form><form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="send"><input type="hidden" name="at_invitation_name" value="<?php echo esc_attr( $guest->display_name ); ?>"><input type="hidden" name="at_invitation_email" value="<?php echo esc_attr( $guest->email_normalized ); ?>"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><button <?php disabled( $signups_closed ); ?> class="button" type="submit"><?php echo $guest->invited_at ? 'Send reminder' : 'Send invitation'; ?></button></form><form action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="delete"><input type="hidden" name="at_invitation_id" value="<?php echo esc_attr( $guest->id ); ?>"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><button class="button" type="submit">Delete invite</button></form><?php endif; ?></div></td></tr><?php endforeach; endif; ?>
 	</tbody></table>
-	<form class="at-invitation-send-all" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="send_all"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><p><button class="button" type="submit">Send to everyone on the invite list who hasn’t signed up</button></p></form>
+	<form class="at-invitation-send-all" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" method="post"><input type="hidden" name="action" value="at_save_invitation"><input type="hidden" name="at_invitation_mode" value="send_all"><?php wp_nonce_field( 'at_save_invitation', 'at_invitation_nonce' ); ?><p><button <?php disabled( $signups_closed ); ?> class="button" type="submit">Send to everyone on the invite list who hasn’t signed up</button></p></form>
 	<?php
 }
 
@@ -804,6 +875,10 @@ function at_gathering_reject_legacy_signup() {
 }
 
 function at_gathering_register_invitations() {
+	if ( ! at_gathering_signups_open() ) {
+		add_filter( 'pre_option_users_can_register', '__return_zero' );
+	}
+	add_action( 'admin_post_at_save_signups', 'at_gathering_save_signups' );
 	add_shortcode( 'at_signup', 'at_gathering_signup_shortcode' );
 	add_action( 'admin_post_at_signup', 'at_gathering_reject_legacy_signup' );
 	add_action( 'admin_post_nopriv_at_signup', 'at_gathering_reject_legacy_signup' );
