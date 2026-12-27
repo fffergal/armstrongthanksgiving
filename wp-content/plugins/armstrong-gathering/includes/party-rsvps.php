@@ -795,6 +795,16 @@ function at_gathering_reconcile_legacy_parties() {
 function at_gathering_admin_menu() {
 	add_menu_page( 'Gathering RSVPs', 'Gathering RSVPs', 'manage_options', 'at-gathering', 'at_gathering_admin_page', 'dashicons-heart', 26 );
 }
+function at_gathering_save_topic_subscribe_visibility() {
+	$visibility = sanitize_key( wp_unslash( $_POST['at_topic_subscribe_visibility'] ?? '' ) );
+	if ( ! current_user_can( 'manage_options' ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['at_topic_subscribe_nonce'] ?? '' ) ), 'at_save_topic_subscribe_visibility' ) || ! in_array( $visibility, array( 'everyone', 'admin', 'off' ), true ) ) {
+		wp_die( 'Sorry, the topic subscription setting could not be saved.' );
+	}
+	update_option( 'at_gathering_topic_subscribe_visibility', $visibility );
+	wp_safe_redirect( admin_url( 'admin.php?page=at-gathering&at_topic_subscribe=saved' ) );
+	exit;
+}
+
 function at_gathering_admin_page() {
 	global $wpdb;
 	$rows   = $wpdb->get_results( 'SELECT * FROM ' . at_gathering_table() . ' ORDER BY updated_at DESC' );
@@ -808,6 +818,7 @@ function at_gathering_admin_page() {
 	?>
 	<div class="wrap at-gathering-admin">
 		<h1>Gathering RSVPs</h1>
+		<?php if ( 'saved' === ( $_GET['at_topic_subscribe'] ?? '' ) ) : ?><div class="notice notice-success is-dismissible"><p>Topic subscription setting saved.</p></div><?php endif; ?>
 		<p>Host view: attendance, notes, and what is coming to the table.</p>
 		<?php if ( 'removed' === ( $_GET['at_rsvp'] ?? '' ) ) : ?><div class="notice notice-success is-dismissible"><p>RSVP removed.</p></div><?php elseif ( 'not_found' === ( $_GET['at_rsvp'] ?? '' ) ) : ?><div class="notice notice-warning is-dismissible"><p>That RSVP was already removed.</p></div><?php endif; ?>
 		<?php
@@ -870,6 +881,14 @@ function at_gathering_admin_page() {
 			<?php submit_button( 'Save event details' ); ?>
 		</form>
 		<?php if ( 'saved' === ( $_GET['at_event_details'] ?? '' ) ) : ?><div class="notice notice-success is-dismissible"><p>Event details saved.</p></div><?php endif; ?>
+		<h2>Forum topic subscriptions</h2>
+		<p>Choose who can see the subscribe button on forum topics.</p>
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+			<input type="hidden" name="action" value="at_save_topic_subscribe_visibility">
+			<?php wp_nonce_field( 'at_save_topic_subscribe_visibility', 'at_topic_subscribe_nonce' ); ?>
+			<table class="form-table" role="presentation"><tbody><tr><th scope="row"><label for="at-topic-subscribe-visibility">Show subscribe button to</label></th><td><select id="at-topic-subscribe-visibility" name="at_topic_subscribe_visibility"><option value="everyone" <?php selected( at_gathering_topic_subscribe_visibility(), 'everyone' ); ?>>Everyone</option><option value="admin" <?php selected( at_gathering_topic_subscribe_visibility(), 'admin' ); ?>>Admin only</option><option value="off" <?php selected( at_gathering_topic_subscribe_visibility(), 'off' ); ?>>Off</option></select><p class="description">Admin only is the default.</p></td></tr></tbody></table>
+			<?php submit_button( 'Save forum settings' ); ?>
+		</form>
 		<?php if ( 'sent' === ( $_GET['at_sample_mail'] ?? '' ) ) : ?><div class="notice notice-success is-dismissible"><p>Sample RSVP confirmation sent through WordPress mail.</p></div><?php elseif ( 'failed' === ( $_GET['at_sample_mail'] ?? '' ) ) : ?><div class="notice notice-error is-dismissible"><p>WordPress could not send the sample RSVP confirmation.</p></div><?php endif; ?>
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="at-food-goals">
 			<input type="hidden" name="action" value="at_save_food_goals">
@@ -959,6 +978,7 @@ function at_gathering_register_party_rsvps() {
 	add_shortcode( 'at_rsvp_confirmation', 'at_gathering_rsvp_confirmation_shortcode' );
 	add_action( 'admin_post_at_save_rsvp', 'at_gathering_save_rsvp' );
 	add_action( 'admin_post_nopriv_at_save_rsvp', 'at_gathering_save_rsvp' );
+	add_action( 'admin_post_at_save_topic_subscribe_visibility', 'at_gathering_save_topic_subscribe_visibility' );
 	add_action( 'admin_post_at_party_reconcile', 'at_gathering_reconcile_legacy_parties' );
 	add_action( 'admin_menu', 'at_gathering_admin_menu' );
 	add_action( 'admin_post_at_remove_rsvp', 'at_gathering_remove_rsvp' );
