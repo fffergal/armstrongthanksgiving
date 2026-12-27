@@ -225,6 +225,21 @@ function at_gathering_hide_member_admin_bar( $show ) {
 }
 add_filter( 'show_admin_bar', 'at_gathering_hide_member_admin_bar' );
 
+/** Return the configured visibility for the bbPress topic subscribe control. */
+function at_gathering_topic_subscribe_visibility() {
+	$visibility = get_option( 'at_gathering_topic_subscribe_visibility', 'admin' );
+	return in_array( $visibility, array( 'everyone', 'admin', 'off' ), true ) ? $visibility : 'admin';
+}
+
+function at_gathering_filter_topic_subscribe_link( $html ) {
+	$visibility = at_gathering_topic_subscribe_visibility();
+	if ( 'off' === $visibility || ( 'admin' === $visibility && ! current_user_can( 'manage_options' ) ) ) {
+		return '';
+	}
+	return str_replace( '&nbsp;|&nbsp;', '', $html );
+}
+add_filter( 'bbp_get_topic_subscribe_link', 'at_gathering_filter_topic_subscribe_link', 20 );
+
 
 function at_gathering_user_id( $id_or_email ) {
 	if ( is_numeric( $id_or_email ) ) {

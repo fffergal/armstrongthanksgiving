@@ -114,6 +114,9 @@ a.at-button.is-secondary { background: var(--at-olive); }
 
 /* bbPress: let the classic forum structure borrow the flyer palette. */
 #bbpress-forums, .bbp-user-page { color: var(--at-ink); }
+#bbpress-forums { position: relative; }
+#bbpress-forums:has(> #subscription-toggle) { overflow: visible; }
+#bbpress-forums > #subscription-toggle { position: absolute; inset-block-start: calc(0px - clamp(1.25rem, 4vw, 3rem) / 2); inset-inline-end: 0; z-index: 1; margin: 0; line-height: 1.4; }
 #bbpress-forums .bbp-breadcrumb { display: none; }
 #bbpress-forums .bbp-forum-description, #bbpress-forums .bbp-topic-description,
 #bbpress-forums .bbp-pagination-count,
@@ -124,9 +127,8 @@ a.at-button.is-secondary { background: var(--at-olive); }
 #bbpress-forums .bbp-topic-reply-count, #bbpress-forums .bbp-topic-freshness,
 #bbpress-forums .bbp-topic-meta, #bbpress-forums .bbp-author-role,
 #bbpress-forums .bbp-reply-ip,
-#bbpress-forums .bbp-subscribe-link, #bbpress-forums .subscription-toggle,
-#bbpress-forums #subscription-toggle, #bbpress-forums #favorite-toggle,
-#bbpress-forums [id^="subscribe-"], #bbpress-forums .bbp-topic-favorite-link,
+#bbpress-forums #favorite-toggle,
+#bbpress-forums .bbp-topic-favorite-link,
 #bbpress-forums .favorite-toggle, #bbpress-forums [id^="favorite-"],
 #bbpress-forums .bbp-reply-permalink,
 #bbpress-forums li.bbp-footer, #bbpress-forums .bbp-topic-tags,
