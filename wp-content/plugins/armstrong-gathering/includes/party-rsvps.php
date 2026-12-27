@@ -53,6 +53,9 @@ function at_gathering_request_party_invitation_endpoint() {
 	if ( ! is_user_logged_in() || ! at_gathering_party_choices_authorized() || ! check_ajax_referer( 'at_party_invitation', 'nonce', false ) ) {
 		wp_send_json_error( array( 'message' => 'Please sign in with a claimed guest account and try again.' ), 403 );
 	}
+	if ( ! at_gathering_signups_open() ) {
+		wp_send_json_error( array( 'message' => 'Signups are closed. You can still add guests from the list.' ), 403 );
+	}
 	$name = sanitize_text_field( wp_unslash( $_POST['name'] ?? '' ) );
 	$email = at_gathering_normalize_email( sanitize_email( wp_unslash( $_POST['email'] ?? '' ) ) );
 	if ( '' === $name || ! is_email( $email ) ) {
@@ -230,6 +233,9 @@ function at_gathering_redirect_error( $return, $message, $values = array() ) {
 function at_gathering_rsvp_signin() {
 	$return = home_url( '/rsvp/' );
 	$logged_in = is_user_logged_in();
+	if ( ! $logged_in ) {
+		at_gathering_require_open_signups();
+	}
 	if ( ! $logged_in && ( ! isset( $_POST['at_rsvp_signin_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['at_rsvp_signin_nonce'] ) ), 'at_rsvp_signin' ) ) ) {
 		wp_die( 'Sorry, we could not save your RSVP draft.' );
 	}
@@ -285,7 +291,11 @@ function at_gathering_get_rsvp( $user_id ) {
 }
 
 function at_gathering_rsvp_shortcode() {
-	$user    = wp_get_current_user();
+	$user = wp_get_current_user();
+	$linked_guest = $user->exists() ? at_gathering_roster_guest_by_user( $user->ID ) : null;
+	if ( ! at_gathering_signups_open() && ( ! $linked_guest || 'claimed' !== $linked_guest->claim_state ) ) {
+		return at_gathering_closed_signup_notice();
+	}
 	if ( ! $user->exists() ) {
 		ob_start();
 		?>
@@ -328,7 +338,6 @@ function at_gathering_rsvp_shortcode() {
 	$form_status = $values['status'] ?? ( $rsvp ? $rsvp->status : 'yes' );
 	$form_count  = isset( $values['children_count'] ) ? (int) $values['children_count'] : ( $rsvp && isset( $rsvp->children_count ) ? (int) $rsvp->children_count : 0 );
 	$party_choices = at_gathering_party_roster_choices();
-	$linked_guest = $user->exists() ? at_gathering_roster_guest_by_user( $user->ID ) : null;
 	if ( $linked_guest && ! empty( $linked_guest->hidden_from_picker ) ) {
 		$party_choices[] = (object) array( 'id' => (int) $linked_guest->id, 'display_name' => (string) $linked_guest->display_name );
 	}
@@ -383,7 +392,7 @@ function at_gathering_rsvp_shortcode() {
 
 	ob_start();
 	?>
-		<div class="at-rsvp-app" data-party-invite-url="<?php echo esc_url( admin_url( 'admin-ajax.php' ) ); ?>" data-party-invite-nonce="<?php echo esc_attr( wp_create_nonce( 'at_party_invitation' ) ); ?>" data-party-leave-nonce="<?php echo esc_attr( wp_create_nonce( 'at_leave_party' ) ); ?>">
+		<div class="at-rsvp-app" data-party-invite-url="<?php echo esc_url( admin_url( 'admin-ajax.php' ) ); ?>" data-party-invite-nonce="<?php echo at_gathering_signups_open() ? esc_attr( wp_create_nonce( 'at_party_invitation' ) ) : ''; ?>" data-party-leave-nonce="<?php echo esc_attr( wp_create_nonce( 'at_leave_party' ) ); ?>">
 			<?php if ( $included_party_owner ) : ?>
 				<div class="at-party-included" data-party-leave-panel>
 					<?php if ( in_array( $included_party_rsvp->status, array( 'yes', 'maybe' ), true ) ) : ?>
@@ -627,6 +636,7 @@ function at_gathering_save_rsvp() {
 	$user = wp_get_current_user();
 	$owner_guest = $user->exists() ? at_gathering_roster_guest_by_user( $user->ID ) : null;
 	if ( ! $user->exists() || ! $owner_guest || 'claimed' !== $owner_guest->claim_state ) {
+		at_gathering_require_open_signups();
 		$token = strtolower( wp_generate_password( 32, false, false ) );
 		set_transient( 'at_gathering_rsvp_draft_' . $token, $form_values, 30 * MINUTE_IN_SECONDS );
 		$return_with_draft = add_query_arg( 'at_rsvp_draft', $token, $return );
@@ -837,6 +847,20 @@ function at_gathering_admin_page() {
 		?>
 		<p class="at-party-totals"><strong><?php echo esc_html( $expected_people ); ?></strong> expected attendees · <strong><?php echo esc_html( $attendance['maybe'] ); ?></strong> maybe parties · <strong><?php echo esc_html( $attendance['no'] ); ?></strong> no parties</p>
 		<?php if ( 'updated' === ( $_GET['at_party'] ?? '' ) ) : ?><div class="notice notice-success is-dismissible"><p>Party assignments updated.</p></div><?php elseif ( 'error' === ( $_GET['at_party'] ?? '' ) ) : ?><div class="notice notice-error is-dismissible"><p>The party assignments could not be updated because of a conflict. Review the current assignments and try again.</p></div><?php endif; ?>
+		<?php if ( 'saved' === ( $_GET['at_signups'] ?? '' ) ) : ?>
+			<div class="notice notice-success is-dismissible"><p>Signup setting saved.</p></div>
+		<?php endif; ?>
+		<?php $open = at_gathering_signups_open(); ?>
+		<form id="at-signups" class="at-signups" method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+			<input type="hidden" name="action" value="at_save_signups">
+			<input type="hidden" name="at_signups" value="<?php echo $open ? 'closed' : 'open'; ?>">
+			<?php wp_nonce_field( 'at_save_signups' ); ?>
+			<div>
+				<h2>Signups are <?php echo $open ? 'open' : 'closed'; ?></h2>
+				<p><?php echo $open ? 'Closing signups pauses new accounts, invitation requests and setup links.' : 'New accounts, invitation requests and setup links are paused.'; ?> Existing members can still submit and edit RSVPs.</p>
+			</div>
+			<button class="button <?php echo $open ? 'button-secondary' : 'button-primary'; ?>" type="submit"><?php echo $open ? 'Close signups' : 'Reopen signups'; ?></button>
+		</form>
 		<h2>Legacy party reconciliation</h2>
 		<?php if ( 'changed' === ( $_GET['at_party_reconcile'] ?? '' ) ) : ?><div class="notice notice-error inline"><p>The legacy party list changed while you were reviewing it. Please review the current names and confirm again.</p></div><?php endif; ?>
 		<?php if ( 'error' === ( $_GET['at_legacy_owner'] ?? '' ) ) : ?><div class="notice notice-error inline"><p>The legacy owner could not be linked. Confirm the account email and roster selection, then resolve any existing link or assignment conflict.</p></div><?php elseif ( 'saved' === ( $_GET['at_legacy_owner'] ?? '' ) ) : ?><div class="notice notice-success inline"><p>Legacy RSVP owner linked. Review and assign the legacy party adults below before confirming reconciliation.</p></div><?php endif; ?>

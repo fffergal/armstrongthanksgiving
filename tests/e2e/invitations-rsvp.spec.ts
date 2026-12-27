@@ -28,6 +28,113 @@ function clearInvitationRateLimits(): void {
   runWpEval('global $wpdb; $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name LIKE \'at_invite_rate_%\'");');
 }
 
+test('closing and reopening signups gates setup links, stale forms and guest invites while members can RSVP', async ({ request, playwright, baseURL }, testInfo) => {
+  test.skip(testInfo.project.name !== 'rsvp', 'Run once against the shared database.');
+  test.setTimeout(90_000);
+  const admin = await playwright.request.newContext({ baseURL });
+  const member = await playwright.request.newContext({ baseURL });
+  const adminUrl = '/wp-admin/admin.php?page=at-gathering';
+  const token = 'b'.repeat(64);
+  const email = `paused-setup-${Date.now()}@example.test`;
+  const setupUrl = '/signup/?at_setup=' + token;
+  const field = (html: string, name: string) => {
+    const value = html.match(new RegExp('name="' + name + '"[^>]*value="([^"]+)"'))?.[1];
+    if (!value) throw new Error('Missing field ' + name);
+    return value;
+  };
+  const setSignups = async (status: 'open' | 'closed') => {
+    const html = await (await admin.get(adminUrl)).text();
+    const form = html.split('id="at-signups"')[1].split('</form>')[0];
+    expect(field(form, 'at_signups')).toBe(status);
+    const result = await admin.post('/wp-admin/admin-post.php', {
+      form: { action: 'at_save_signups', at_signups: status, _wpnonce: field(form, '_wpnonce') },
+    });
+    expect(await result.text()).toContain('Signups are ' + status);
+  };
+  runWpEval(`
+    global $wpdb;
+    at_gathering_migrate_existing_users_to_roster();
+    at_gathering_store_invitation('${email}', 'Paused Guest');
+    $wpdb->update(at_gathering_roster_table(), array(
+      'token_hash' => hash('sha256', '${token}'),
+      'token_expires' => gmdate('Y-m-d H:i:s', time() + HOUR_IN_SECONDS),
+    ), array('email_normalized' => '${email}'));
+  `);
+  try {
+    const accounts = [
+      [admin, process.env.WP_ADMIN_USER ?? 'admin', process.env.WP_ADMIN_PASSWORD ?? 'password'],
+      [member, process.env.WP_TEST_USER ?? 'guest', process.env.WP_TEST_PASSWORD ?? 'password'],
+    ] as const;
+    for (const [client, log, pwd] of accounts) {
+      await client.get('/wp-login.php');
+      await client.post('/wp-login.php', { form: { log, pwd } });
+    }
+    const before = await (await member.get('/rsvp/')).text();
+    const nonce = before.match(/data-party-invite-nonce="([^"]+)"/)?.[1];
+    expect(nonce).toBeTruthy();
+    const setup = await (await request.get(setupUrl)).text();
+    const signup = await (await request.get('/signup/')).text();
+    const rsvp = await (await request.get('/rsvp/')).text();
+    const unauthorized = await member.post('/wp-admin/admin-post.php', {
+      form: { action: 'at_save_signups', at_signups: 'closed' },
+    });
+    expect(unauthorized.status()).toBe(403);
+    await setSignups('closed');
+    const host = await (await admin.get(adminUrl)).text();
+    expect(host).toMatch(/class="at-invitation-send-all"[^]*?<button [^>]*disabled/);
+    expect(await (await member.get('/signup/')).text()).toContain('Go to my RSVP');
+    const adminSend = await admin.post('/wp-admin/admin-post.php', {
+      form: { action: 'at_save_invitation', at_invitation_mode: 'send_all', at_invitation_nonce: field(host, 'at_invitation_nonce') },
+    });
+    expect(adminSend.status()).toBe(409);
+    for (const form of [
+      { action: 'at_request_invitation', at_request_nonce: field(signup, 'at_request_nonce'), at_email: 'paused-request@example.test' },
+      { action: 'at_rsvp_request_link', at_rsvp_request_nonce: field(rsvp, 'at_rsvp_request_nonce'), at_email: email },
+      { action: 'at_claim_invitation', at_claim_nonce: field(setup, 'at_claim_nonce'), at_setup_token: token,
+        at_display_name: 'Paused Guest', at_password: 'cranberries-2026', at_password_confirm: 'cranberries-2026' },
+    ]) {
+      const response = await request.post('/wp-admin/admin-post.php', { form, maxRedirects: 0 });
+      expect(response.status()).toBe(302);
+      expect(response.headers().location).toMatch(/\/signup\/$/);
+    }
+    const invite = await member.post('/wp-admin/admin-ajax.php', {
+      form: { action: 'at_gathering_request_party_invitation', nonce: nonce!, name: 'Friend', email: 'paused-friend@example.test' },
+    });
+    expect(invite.status()).toBe(403);
+    expect((await invite.json()).data.message).toContain('Signups are closed');
+    for (const url of ['/', '/wp-login.php', '/signup/', setupUrl, '/rsvp/']) {
+      const html = await (await request.get(url)).text();
+      expect(html).toContain('Signups are closed');
+      expect(html).not.toMatch(/<a [^>]*href="[^"]*\/signup\/"|name="at_(claim|request|rsvp_request)_nonce"/);
+    }
+    const closed = await (await member.get('/rsvp/')).text();
+    expect(closed).toContain('data-party-invite-nonce=""');
+    for (const status of ['no', 'maybe']) {
+      const saved = await member.post('/wp-admin/admin-post.php', {
+        form: { action: 'at_save_rsvp', at_rsvp_nonce: field(closed, 'at_rsvp_nonce'), at_status: status },
+      });
+      expect(saved.url()).toContain('/rsvp-confirmation/?at_rsvp=saved');
+    }
+    expect(await (await member.get('/rsvp/')).text()).toContain('Update my RSVP');
+    await setSignups('open');
+    expect(await (await request.get(setupUrl)).text()).toContain('name="at_claim_nonce"');
+    expect(await (await request.get('/rsvp/')).text()).toContain('name="at_rsvp_request_nonce"');
+    expect(runWpEval(`
+      echo (int) (email_exists('${email}') || at_gathering_roster_guest_by_email('paused-request@example.test')
+        || at_gathering_roster_guest_by_email('paused-friend@example.test'));
+    `).trim()).toBe('0');
+  } finally {
+    await admin.dispose();
+    await member.dispose();
+    runWpEval(`
+      delete_option('at_gathering_signups');
+      at_gathering_remove_rsvp_records(get_user_by('login', ${php(process.env.WP_TEST_USER ?? 'guest')})->ID);
+      global $wpdb;
+      $wpdb->delete(at_gathering_roster_table(), array('email_normalized' => '${email}'));
+    `);
+  }
+});
+
 test('signup requests use the same public response and direct legacy posts cannot create accounts', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'rsvp', 'Run invitation coverage in the desktop RSVP project.');
   const suffix = `${testInfo.project.name.replace(/\W/g, '')}${Date.now()}`.toLowerCase();
